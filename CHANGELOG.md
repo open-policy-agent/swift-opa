@@ -5,7 +5,11 @@ project adheres to [Semantic Versioning](http://semver.org/).
 
 ## Unreleased
 
-### Breaking Change: Reject duplicate object keys in JSON input (#212)
+## 0.0.13
+
+This release includes a mitigation to a parser differential attack vector, and dramatic performance improvements when loading IR plans on Darwin-based platforms.
+
+### Breaking Change: Reject duplicate object keys in JSON input (#212, #214)
 
 Swift OPA now rejects JSON objects with duplicate keys everywhere it parses JSON text:
 
@@ -17,7 +21,7 @@ Swift OPA now rejects JSON objects with duplicate keys everywhere it parses JSON
 **This is a deliberate incompatibility with OPA**, which accepts duplicate keys and keeps the last copy.
 Some documents that OPA accepts are now rejected, including bundle `data.json` files with duplicate keys present.
 
-`JSONSerialization` resolved duplicates differently by platform (the last copy wins on Linux, the first copy wins on Darwin), so a document like `{"role": "guest", "role": "admin"}` could read differently in a policy than in another parser handling the same bytes, allowing parser differential attacks.
+`JSONSerialization` resolves duplicates differently by platform (the last copy wins on Linux, the first copy wins on Darwin), so a document like `{"role": "guest", "role": "admin"}` could read differently in a policy than in another parser handling the same bytes, allowing parser differential attacks.
 
 Swift OPA now detects duplicates by scanning the raw JSON: each object's keys are decoded and compared as Swift strings, without building a value tree.
 A document with a repeated key is rejected with `RegoValue.JSONInputError.duplicateObjectKeys`.
@@ -32,27 +36,36 @@ Details:
 - Manifest, plan, and capabilities files are checked after decoding, so malformed files still report a `DecodingError`. Manifest errors during bundle loading now include the manifest's location.
 - Input containing a NUL byte is now rejected with `RegoValue.JSONInputError.nulByte`. Only UTF-8 JSON is supported, as in OPA.
 
-The scan adds about 1.5-3% to `RegoValue(jsonData:)` for typical structured data.
-Documents comprised of mostly long ASCII strings will see the largest relative costs (about 25%), since parsing those strings is very cheap.
+The scan adds about 1.5-3% processing time to `RegoValue(jsonData:)` for typical structured data.
+Documents comprised of mostly long ASCII strings will see the largest relative costs (about 25%), since parsing those strings is very cheap relative to the scan's costs.
 Manifest, plan, and capabilities files are also scanned during construction, which adds about 7% to the time required to load a large IR plan.
 
 Authored by @philipaconrad
 
-### Decode manifest, plan, and capabilities files directly from JSONSerialization on Darwin
-
-On Darwin, `.manifest`, `plan.json`, and capabilities files are now decoded by custom decoders that read the `JSONSerialization` result directly, instead of by `JSONDecoder`.
-They must produce the same results as the existing `Decodable` protocol implementations, which remain available.
-Other platforms keep decoding these files with `JSONDecoder`, since `JSONSerialization` from swift-corelibs-foundation is about 4x slower than Darwin's and uses about 20x more memory.
-For a 14 MB plan, loading on macOS is about 1.65x faster than in 0.0.12 and uses about 60% less peak memory.
-On Linux, the same plan loads within about 7% of 0.0.12's time, with the same peak memory.
-
-### Breaking Change: Reject JSON numbers outside the supported range
+### Breaking Change: Reject JSON numbers outside the supported range (#216)
 
 Non-integer numbers too large or too small to convert to `Decimal`, such as `1e300` or `5e-324`, used to load as `NaN` in `input` and `data.json` documents.
 The NaNs would then compare equally to each other, which is definitely not what most policy authors would expect!
-The conversion fails for magnitudes beyond roughly 1e146, or closer to zero than 1e-109.
+The conversion fails for magnitudes beyond roughly `1e146`, or closer to zero than `1e-109`.
+
 These large/small values are now rejected with `RegoValue.JSONInputError.numberOutOfRange`, as `json.unmarshal` and `json.is_valid` already did.
 Out-of-range numbers in manifest `metadata` are rejected too (with `numberOutOfRange` on Darwin, and with a `DecodingError` on other platforms, where manifests are decoded with `JSONDecoder`).
+
+Authored by @philipaconrad
+
+### Performance improvements for JSON decoding on Darwin (#213, #215)
+
+Swift OPA now uses different JSON decoding paths by platform: on Darwin `JSONSerialization` is used, while on Linux we continue to use `JSONDecoder` with some tweaks.
+This is because `JSONSerialization` has substantial memory overheads on Linux, preventing uniform usage of `JSONSerialization` everywhere.
+
+The optimized decoding paths have yielded substantial performance improvements for loading IR plans:
+ - Darwin: plans load 1.65x faster than in 0.0.12, and use 60% less peak memory.
+ - Linux: plans load only 7% slower overall after the duplicate key mitigations, with the same memory costs.
+
+The new decoding paths apply for `.manifest`, `plan.json`, and capabilities files.
+
+Authored by @philipaconrad
+
 
 ## 0.0.12
 
